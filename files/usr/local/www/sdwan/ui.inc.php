@@ -49,6 +49,10 @@ function sdwan_ui_choice_value(string $value): string {
 	return str_starts_with($value, ':') ? substr($value, 1) : $value;
 }
 
+function sdwan_ui_add_member_url(string $gateway): string {
+	return '/sdwan/members.php?add=1&gateway=' . rawurlencode($gateway);
+}
+
 function sdwan_ui_snapshot(array $config, ?array $inventory = null, ?string &$state = null): ?array {
 	$state = sdwan_service_state();
 	if ($state !== 'running') {

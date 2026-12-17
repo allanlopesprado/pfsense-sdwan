@@ -89,6 +89,8 @@ if ($group !== null) {
 $sample = sdwan_ui_snapshot($sdwan, null, $sample_state);
 $winner = $sample['policies'][$policy_name]['selected'] ?? null;
 $member_gateways = array_column($sdwan['members'], 'gateway', 'name');
+$member_names = array_column($sdwan['members'], 'name', 'gateway');
+$policy_members = array_column($sdwan['policies'], 'members', 'name')[$policy_name] ?? [];
 $strategy = array_column($sdwan['policies'], 'strategy', 'name')[$policy_name] ?? '';
 $gateways = array_keys($sample['policies'][$policy_name]['candidates'] ?? [], 'Eligible', true);
 $gateway_name = $strategy === 'balance' && $gateways
@@ -211,7 +213,6 @@ if ($preview !== null):
 		</dl>
 		<?php if ($can_reconnect && $filter_status === 'applied' && $binding['policy'] === $policy_name):
 			$choice_pool = $steering['pool'] ?? [$steering['gateway']];
-			$member_names = array_flip($member_gateways);
 			$reconnect_revision = sdwan_steering_revision();
 			foreach (array_diff($binding['gateways'], $choice_pool) as $name):
 				$reason = $sample['policies'][$policy_name]['candidates'][$member_names[$name] ?? ''] ?? null;
@@ -236,13 +237,26 @@ if ($preview !== null):
 		</div>
 		<?php if ($group !== null): ?>
 		<div class="table-responsive"><table class="table table-striped table-hover table-condensed">
-			<thead><tr><th><?=gettext('Native gateway')?></th><th><?=gettext('Configured tier')?></th></tr></thead><tbody>
+			<thead><tr><th><?=gettext('Native gateway')?></th><th><?=gettext('Configured tier')?></th><th><?=gettext('SD-WAN member')?></th></tr></thead><tbody>
 			<?php foreach (is_array($group['item'] ?? null) ? $group['item'] : [] as $item):
 				if (!is_string($item)) {
 					continue;
 				}
 				[$name, $tier] = array_pad(explode('|', $item, 3), 2, '');
-			?><tr><td><?=sdwan_ui_escape($name)?></td><td><?=sdwan_ui_escape($tier)?></td></tr><?php endforeach; ?>
+				$member = $member_names[$name] ?? null;
+				$issue = sdwan_ui_gateway_config_issue($name, $inventory);
+			?><tr><td><?=sdwan_ui_escape($name)?></td><td><?=sdwan_ui_escape($tier)?></td>
+				<td><?php if ($member !== null): ?>
+					<?=sdwan_ui_escape($policy_members && !in_array($member, $policy_members, true) ?
+					    sprintf(gettext('%s (not in policy)'), $member) : $member)?>
+				<?php elseif ($issue !== null): ?>
+					<?=sdwan_ui_escape($issue)?>
+				<?php elseif (isAllowedPage('/sdwan/members.php')): ?>
+					<a href="<?=sdwan_ui_escape(sdwan_ui_add_member_url($name))?>"><?=gettext('Add member')?></a>
+				<?php else: ?>
+					<?=gettext('No member')?>
+				<?php endif; ?></td>
+			</tr><?php endforeach; ?>
 			</tbody>
 		</table></div>
 		<?php endif; ?>

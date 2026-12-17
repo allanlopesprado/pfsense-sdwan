@@ -639,6 +639,25 @@ def run(php, classes, screenshot_dir=None):
         assert writes == 1 and added_config["members"][-1] == {"name": "free", "gateway": "FREE", "cost": "7"}
         assert "Entry not found" in request("members", get={"edit": []})
 
+        # A native gateway needs a member before it can be selected in a policy.
+        add_free = "/sdwan/members.php?add=1&gateway=FREE"
+        for page, params in (("members", {}), ("policies", {}), ("policies", {"edit": "VOICE"})):
+            links = Choices(request(page, get=params)).links
+            assert [url for url in links if "add=1&gateway=" in url] == [add_free], links
+        assert add_free not in Choices(request("policies", privileges={"/sdwan/members.php": False})).links
+        prefill = Choices(request("members", get={"add": "1", "gateway": "FREE"}))
+        assert prefill.fields["gateway"] == [("", False), (":FREE", True)]
+        for invalid in ("GW1", "OFF", "GONE", ["FREE"]):
+            assert Choices(request("members", get={"add": "1", "gateway": invalid})).fields == add_form.fields
+        edit = Choices(request("members", get={"edit": "01", "add": "1", "gateway": "FREE"}))
+        assert (":GW2", True) in edit.fields["gateway"]
+        assert added_config["policies"] == config["policies"]
+        assert "Not selected: 1, free" in request("policies", config=added_config)
+        candidates = Choices(request("policies", config=added_config, get={"edit": "VOICE"}))
+        assert candidates.fields["members[]"] == [*fields["members[]"], (":free", False)]
+        assert add_free not in candidates.links
+        print("ok - unassigned gateways lead to a validated member form and stay out of policies until selected")
+
         empty = {**config, "members": [], "slas": [], "policies": []}
         for page, message in [("policies", "one member and one performance SLA"), ("members", "unused gateway")]:
             html = request(page, config=empty, native={}, get={"add": "1"})
@@ -1003,6 +1022,30 @@ def run(php, classes, screenshot_dir=None):
         active_page = request("forwarding", native=active, steering_abi=True)
         assert "Active filter" in active_page and "PBR" in active_page and 'value="unbind"' in active_page
         assert "No current observation" in active_page
+        assert "(not in policy)" not in active_page
+        # Adding a third gateway to an already bound group must not approve a new path.
+        expanded = {**active, "interfaces": {**active["interfaces"], "opt2": {"enable": "", "if": "em3"}},
+                    "gateways/gateway_item": [*active["gateways/gateway_item"], {"name": "GW3", "interface": "opt2"}],
+                    "gateways/gateway_group": [{**native_group, "item": [*native_group["item"], "GW3|3|address"]}]}
+        preview = request("forwarding", native=expanded, steering_abi=True)
+        add_third = "/sdwan/members.php?add=1&gateway=GW3"
+        assert add_third in Choices(preview).links and "No current target" in preview and 'value="bind"' not in preview
+        three = {**config, "members": [*config["members"], {"name": "third", "gateway": "GW3", "cost": "3"}]}
+        preview = request("forwarding", native=expanded, config=three, steering_abi=True)
+        assert add_third not in Choices(preview).links and "third (not in policy)" in preview
+        assert "No current target" in preview and 'value="bind"' not in preview
+        legacy = request("policies", native=expanded, config=three, get={"edit": "VOICE"},
+                         steering_abi=True, legacy_adapter=True)
+        prerequisite = "Install the current SD-WAN adapter and reboot pfSense"
+        assert prerequisite in legacy and (":third", False) in Choices(legacy).fields["members[]"]
+        edit_three = {**posted, "members": [":1", ":01", ":third"], "__csrf_magic": Choices(legacy).tokens[0],
+                      "revision": Choices(legacy).revisions[0]}
+        blocked = request("policies", native=expanded, config=three, post=edit_three,
+                          steering_abi=True, legacy_adapter=True)
+        assert blocked.count(prerequisite) == 1 and json.loads(blocked.split("SAVED=")[1]) == [0, three]
+        blocked = request("policies", native=expanded, config=three, post=edit_three, steering_abi=True)
+        assert "Review the PBR binding" in blocked and json.loads(blocked.split("SAVED=")[1]) == [0, three]
+        print("ok - a third group gateway is distinguished from a member missing from the bound policy")
         if screenshot_dir:
             pages["forwarding"] = stock
             pages["forwarding-bindings"] = active_page

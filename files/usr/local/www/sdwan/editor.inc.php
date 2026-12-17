@@ -310,11 +310,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 $gateways = ['' => gettext('Select a gateway')];
 $prerequisite = '';
-if ($collection === 'members') {
+$unassigned = [];
+$member_names = array_column($sdwan['members'], 'name');
+if ($collection === 'members' || ($collection === 'policies' && isAllowedPage('/sdwan/members.php'))) {
+	$inventory = sdwan_gateways();
 	$assigned = array_column($sdwan['members'], 'name', 'gateway');
+	$unassigned = array_filter(array_diff_key($inventory, $assigned),
+	    static fn($gateway) => !$gateway['monitor_disabled']);
+}
+if ($collection === 'members') {
 	$current_gateways = array_column($sdwan['members'], 'gateway', 'name');
 	$current_gateway = $current_gateways[$original] ?? '';
-	foreach (sdwan_gateways() as $gateway_name => $metadata) {
+	if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['add']) && !isset($_GET['edit'])) {
+		$requested = sdwan_ui_scalar($_GET, 'gateway');
+		if (isset($unassigned[$requested])) {
+			$sdwan_record['gateway'] = $requested;
+		}
+	}
+	foreach ($inventory as $gateway_name => $metadata) {
 		$gateway_name = (string)$gateway_name;
 		if (($assigned[$gateway_name] ?? $original) !== $original ||
 		    ($metadata['monitor_disabled'] && $gateway_name !== $current_gateway)) {
@@ -346,6 +359,24 @@ if ($errors) {
 	print_info_box(gettext('SD-WAN configuration saved.'), 'success');
 }
 
+if ($unassigned && !$confirm_deletion && (!$display_form || $collection === 'policies')): ?>
+<div class="alert alert-info">
+	<?=$display_form ? gettext('Add a member in a new tab, then reopen the policy to select it.') :
+	    gettext('Add a member to make its gateway available in Policies.')?>
+	<?php foreach ($unassigned as $gateway_name => $metadata): ?>
+		<a class="alert-link" <?=$display_form ? 'target="_blank" rel="noopener"' : ''?>
+		    href="<?=sdwan_ui_escape(sdwan_ui_add_member_url((string)$gateway_name))?>"><?=sdwan_ui_escape(
+		    sprintf($metadata['force_down'] ? gettext('Add %s (marked down)') : gettext('Add %s'), $gateway_name))?></a>
+	<?php endforeach; ?>
+</div>
+<?php endif;
+if ($collection === 'policies' && $display_form && isset($bound_policies[$original]) &&
+    sdwan_can_edit_forwarding() && sdwan_steering_supported()) {
+	$approval_error = sdwan_steering_approval_error();
+	if ($approval_error !== null && !in_array($approval_error, $errors, true)) {
+		print_info_box(sdwan_ui_escape($approval_error), 'warning', false);
+	}
+}
 if (!$display_form && !$confirm_deletion):
 	sdwan_ui_row_actions();
 	?>
@@ -366,7 +397,11 @@ if (!$display_form && !$confirm_deletion):
 					$value = $strategies[$value] ?? $value;
 				}
 			?>
-			<td><?=sdwan_ui_escape($value)?></td>
+			<td><?=sdwan_ui_escape($value)?>
+				<?php if ($key === 'members' && ($unselected = array_diff($member_names, $row['members']))): ?>
+					<br><small class="text-muted"><?=sdwan_ui_escape(sprintf(gettext('Not selected: %s'), implode(', ', $unselected)))?></small>
+				<?php endif; ?>
+			</td>
 			<?php endforeach; ?>
 			<td><form method="post" action="<?=$url?>" class="form-inline sdwan-row-actions">
 				<input type="hidden" name="revision" value="<?=sdwan_ui_escape($revision)?>">
@@ -467,17 +502,17 @@ elseif (!$display_form): ?>
 			$sla_options[sdwan_ui_choice($sla['name'])] = $sla['name'];
 		}
 		$selected_members = $sdwan_record['members'] ?? [];
-		$available = array_column($sdwan['members'], 'name');
 		// Browsers submit a multi-select in document order. Keep the saved tie order.
 		$member_options = [];
-		foreach (array_merge(array_intersect($selected_members, $available), $available) as $name) {
+		foreach (array_merge(array_intersect($selected_members, $member_names), $member_names) as $name) {
 			$member_options[sdwan_ui_choice($name)] = $name;
 		}
 		$section->addInput(new Form_Select('sla', gettext('Performance SLA'), sdwan_ui_choice($sdwan_record['sla'] ?? ''), $sla_options))
 			->setAttribute('required', 'required');
 		$section->addInput(new Form_Select('members', gettext('Candidate members'), array_map('sdwan_ui_choice', $selected_members), $member_options, true))
 			->setAttribute('required', 'required')
-			->setHelp(gettext('Select one member to monitor a path, or two or more of the same address family to compare paths. For equal scores the first selected member in the displayed list wins.'));
+			->setHelp(gettext('Select one member to monitor a path, or two or more of the same address family to compare paths. For equal scores the first selected member in the displayed list wins.') .
+			    (isset($bound_policies[$original]) ? ' ' . gettext('This policy is bound to a gateway group. Review the binding in Forwarding before changing its set of gateways.') : ''));
 		$section->addInput(new Form_Select('strategy', gettext('Selection strategy'), $sdwan_record['strategy'] ?? 'cost', $strategies));
 		$section->addInput(new Form_Input('degrade_samples', gettext('WAN degradation samples'), 'number',
 		    $sdwan_record['degrade_samples'] ?? '', ['min' => 1, 'max' => 6, 'placeholder' => '1']))
