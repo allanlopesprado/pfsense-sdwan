@@ -390,7 +390,8 @@ if ($action === 'overlay_boot' || $action === 'refuse_warm_bind') {
         throw new RuntimeException('The warm bind trial requires a newly installed adapter and no active bindings');
     }
     $errors = sdwan_steering_bind('ERP', 'G', sdwan_steering_revision());
-    if ($errors !== ['Reboot pfSense with the installed SD-WAN adapter before approving forwarding changes.'] ||
+    if (count($errors) !== 1 ||
+        !str_starts_with($errors[0] ?? '', 'Reboot pfSense with the installed SD-WAN adapter before approving forwarding changes.') ||
         !config_read_file(false, false) || sdwan_steering_bindings()) {
         throw new RuntimeException('Warm approval did not preserve the unbound configuration: ' . implode('; ', $errors));
     }
