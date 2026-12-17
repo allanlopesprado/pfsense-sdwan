@@ -15,6 +15,7 @@ if (!sdwan_can_view_forwarding()) {
 }
 
 $native_edit = sdwan_can_edit_forwarding();
+$can_expand = $native_edit && isAllowedPage('/sdwan/policies.php');
 $can_reconnect = $native_edit && isAllowedPage('/diag_dump_states.php');
 $supported = sdwan_steering_supported();
 $is_post = $_SERVER['REQUEST_METHOD'] === 'POST';
@@ -30,8 +31,17 @@ if ($is_post) {
 	if (!$native_edit) {
 		http_response_code(403);
 		$errors[] = gettext('Editing firewall rules and gateway groups requires additional privileges.');
-	} elseif ($action === 'bind' && !$supported) {
+	} elseif (in_array($action, ['bind', 'expand'], true) && !$supported) {
 		$errors[] = gettext('This firewall supports forwarding previews only.');
+	} elseif ($action === 'expand') {
+		if (!$can_expand) {
+			http_response_code(403);
+			$errors[] = gettext('Adding gateways requires access to edit SD-WAN policies.');
+		} elseif (($_POST['confirm_expand'] ?? null) !== '1') {
+			$errors[] = gettext('Confirm the additional gateways before updating the binding.');
+		} else {
+			$errors = sdwan_steering_expand($policy_name, $group_name, $revision, $can_reconnect);
+		}
 	} elseif ($action === 'bind') {
 		$errors = sdwan_steering_bind($policy_name, $group_name, $revision);
 	} elseif ($action === 'reconnect' && $supported && $can_reconnect) {
@@ -74,7 +84,8 @@ if (!$is_post && $group_name === '' && $policy_name === '' && count($bindings_by
 $binding = $bindings_by_group[$group_name] ?? null;
 $preview = null;
 if ($policy_name !== '' || $group_name !== '') {
-	$preview = sdwan_steering_preview($sdwan, $policy_name, $group_name);
+	$review_expansion = $supported && $can_expand && ($binding['policy'] ?? null) === $policy_name;
+	$preview = sdwan_steering_preview($sdwan, $policy_name, $group_name, $review_expansion, $can_reconnect);
 }
 $group = $groups_by_name[$group_name] ?? null;
 $native_rules = [];
@@ -186,7 +197,10 @@ if (!$policy_names || !$groups_by_name) {
 	print_info_box(gettext('A forwarding preview requires an SD-WAN policy and a native gateway group.'), 'info', false);
 }
 if ($preview !== null):
-	if ($preview['errors']) {
+	$expansion = $preview['expansion'] ?? null;
+	if (isset($expansion['added'])) {
+		print_info_box(gettext('The group has additional gateways. New connections can be blocked until the updated binding is approved and verified in PF.'), 'warning', false);
+	} elseif ($preview['errors']) {
 		print_input_errors($preview['errors']);
 	}
 ?>
@@ -278,7 +292,7 @@ if ($preview !== null):
 				<td><?=sdwan_ui_escape($rule['interface'] ?? '—')?></td>
 				<td><?=sdwan_ui_escape($rule['descr'] ?? '')?></td>
 				<td><?=isset($rule['disabled']) ? gettext('Disabled') : gettext('Enabled')?></td>
-				<td><?php $guard = $preview['rule_pairs'][$tracker] ?? null; ?>
+				<td><?php $guard = $preview['rule_pairs'][$tracker] ?? $expansion['rule_pairs'][$tracker] ?? null; ?>
 					<?=sdwan_ui_escape($guard === null ? gettext('Guard not verified') : sprintf(
 					    $guard['action'] === 'reject' ? gettext('Reject · rule %s') : gettext('Block · rule %s'), $guard['guard']))?>
 				</td>
@@ -292,6 +306,42 @@ if ($preview !== null):
 	</div>
 </div>
 <?php endif;
+if (!empty($expansion['errors'])) {
+	$details = array_diff($expansion['errors'], $errors, $preview['errors']);
+	if ($details) {
+		print_input_errors(array_values($details));
+	}
+}
+if (isset($expansion['added'])): ?>
+<div class="panel panel-default">
+	<div class="panel-heading"><h2 class="panel-title"><?=sdwan_ui_escape(sprintf(
+	    gettext('Add gateways to policy %s'), $policy_name))?></h2></div>
+	<div class="panel-body"><div class="container-fluid">
+		<ul>
+		<?php foreach ($expansion['added'] as $member): ?>
+			<li><?=sdwan_ui_escape(sprintf(gettext('%s (%s), cost %s'), $member['name'], $member['gateway'], $member['cost']))?></li>
+		<?php endforeach; ?>
+		</ul>
+		<p><?=gettext('These members will follow the current members in policy order. Approval updates the policy and binding together and reloads the firewall rules. Verify the active filter before relying on the new paths.')?></p>
+		<p><?=$expansion['reconnect'] ? gettext('Automatic session reconnection is enabled for this policy.') :
+		    gettext('The package will keep the current session settings. Native state handling still applies during the reload.')?></p>
+		<?php $approval_error = sdwan_steering_approval_error();
+		if ($approval_error === null): ?>
+		<form method="post" action="/sdwan/forwarding.php" class="action-buttons">
+			<input type="hidden" name="policy" value="<?=sdwan_ui_escape($policy_name)?>">
+			<input type="hidden" name="group" value="<?=sdwan_ui_escape($group_name)?>">
+			<input type="hidden" name="revision" value="<?=sdwan_ui_escape($preview['revision'])?>">
+			<div class="checkbox"><label><input type="checkbox" name="confirm_expand" value="1" required>
+				<?=sdwan_ui_escape(sprintf(gettext('I approve the listed gateways for group %s.'), $group_name))?></label></div>
+			<button type="submit" class="btn btn-primary btn-sm" name="action" value="expand"><?=gettext('Approve additional gateways')?></button>
+		</form>
+		<?php elseif (!in_array($approval_error, $errors, true)):
+			print_info_box(sdwan_ui_escape($approval_error), 'warning', false);
+		endif; ?>
+	</div></div>
+</div>
+<?php
+endif;
 if ($supported && $native_edit && $binding === null && !$preview['errors'] && $preview['binding'] !== null):
 	$approval_error = sdwan_steering_approval_error();
 	if ($approval_error !== null):

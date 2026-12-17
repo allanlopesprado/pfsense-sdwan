@@ -110,7 +110,7 @@ if ($collection === 'policies') {
 	require_once('/usr/local/pkg/sdwan_steering.inc');
 	try {
 		foreach (sdwan_steering_bindings() as $binding) {
-			$bound_policies[$binding['policy']] = true;
+			$bound_policies[$binding['policy']][] = $binding['group'];
 		}
 	} catch (UnexpectedValueException) {
 		$binding_error = gettext('Review the saved forwarding bindings before deleting policies.');
@@ -376,6 +376,11 @@ if ($collection === 'policies' && $display_form && isset($bound_policies[$origin
 	if ($approval_error !== null && !in_array($approval_error, $errors, true)) {
 		print_info_box(sdwan_ui_escape($approval_error), 'warning', false);
 	}
+	foreach ($bound_policies[$original] as $group_name):
+		$review_url = '/sdwan/forwarding.php?' . http_build_query(['policy' => $original, 'group' => $group_name]); ?>
+		<p><a href="<?=sdwan_ui_escape($review_url)?>"><?=sdwan_ui_escape(sprintf(
+		    gettext('Review additional gateways for %s in Forwarding'), $group_name))?></a></p>
+	<?php endforeach;
 }
 if (!$display_form && !$confirm_deletion):
 	sdwan_ui_row_actions();

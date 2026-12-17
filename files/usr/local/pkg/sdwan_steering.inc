@@ -278,7 +278,75 @@ function sdwan_steering_revision(): string {
 	return sdwan_config_revision([sdwan_get_config(), sdwan_steering_rows(), sdwan_steering_native()]);
 }
 
-function sdwan_steering_preview(array $config, string $policy, string $group): array {
+/* Reconstruct the approved group in memory by removing only the additions.
+ * The original approval must still verify against today's rules and paths.
+ * Never accept a replacement member list or rule scope from the browser. */
+function sdwan_steering_expansion(array $config, array $active, array $native, string $policy,
+    string $group, bool $allow_reconnect): array {
+	$binding = $active[$group] ?? null;
+	if ($binding === null || $binding['policy'] !== $policy ||
+	    $binding['policy_revision'] !== sdwan_steering_policy_revision($config, $policy)) {
+		return ['errors' => ['The selected policy must match its saved forwarding approval.']];
+	}
+	foreach ($active as $saved) {
+		if ($saved['group'] !== $group && ($saved['policy'] === $policy ||
+		    array_intersect($saved['trackers'], $binding['trackers']))) {
+			return ['errors' => ['Another binding shares the policy or firewall rules. Review both bindings.']];
+		}
+	}
+	if (!is_array($native['groups'] ?? null)) {
+		return ['errors' => ['Native firewall inventory is incomplete.']];
+	}
+	$previous = $native;
+	$members = array_column($config['members'], null, 'gateway');
+	$added = [];
+	foreach ($native['groups'] as $index => $entry) {
+		if (($entry['name'] ?? null) !== $group || !is_array($entry['item'] ?? null)) {
+			continue;
+		}
+		$previous['groups'][$index]['item'] = [];
+		foreach ($entry['item'] as $item) {
+			$gateway = is_string($item) ? explode('|', $item, 2)[0] : '';
+			if (in_array($gateway, $binding['gateways'], true)) {
+				$previous['groups'][$index]['item'][] = $item;
+			} elseif (!isset($members[$gateway])) {
+				return ['errors' => ['Register every new gateway under Members before expanding the policy.']];
+			} else {
+				$added[] = $members[$gateway];
+			}
+		}
+		break;
+	}
+	if (!$added || !sdwan_steering_preflight_matches($binding,
+	    sdwan_steering_preflight($config, $policy, $group, $previous))) {
+		return ['errors' => ['Only new gateways can be added. The previously approved group, paths and rules must still match.']];
+	}
+	$index = array_search($policy, array_column($config['policies'], 'name'), true);
+	$reconnect = isset($config['policies'][$index]['auto_reconnect']);
+	if ($reconnect && !$allow_reconnect) {
+		return ['errors' => ['Changing an automatic reconnection policy requires access to manage states.']];
+	}
+	$candidate = $config;
+	$candidate['policies'][$index]['members'] = [...$config['policies'][$index]['members'], ...array_column($added, 'name')];
+	$errors = sdwan_validate_config($candidate, $native['gateways'], $config);
+	if ($errors) {
+		return ['errors' => $errors];
+	}
+	$check = sdwan_steering_preflight($candidate, $policy, $group, $native);
+	if ($check['errors'] || $check['binding']['trackers'] !== $binding['trackers']) {
+		return ['errors' => $check['errors'] ?: ['The approved firewall rules changed.']];
+	}
+	$errors = sdwan_preflight_probe_paths($candidate, $policy, $native['gateways'],
+	    'sdwan_steering_probe_path_available');
+	if ($errors) {
+		return ['errors' => $errors];
+	}
+	return ['errors' => [], 'candidate' => $candidate, 'binding' => $check['binding'],
+	    'added' => $added, 'reconnect' => $reconnect, 'rule_pairs' => $check['rule_pairs']];
+}
+
+function sdwan_steering_preview(array $config, string $policy, string $group,
+    bool $review_expansion = false, bool $allow_reconnect = false): array {
 	$native = sdwan_steering_native();
 	$preview = sdwan_steering_preflight($config, $policy, $group, $native);
 	if ($preview['binding'] !== null && sdwan_steering_supported() && !isset(sdwan_steering_bindings()[$group])) {
@@ -291,6 +359,9 @@ function sdwan_steering_preview(array $config, string $policy, string $group): a
 	$preview['revision'] = sdwan_config_revision([$config, sdwan_steering_rows(), $native]);
 	if ($preview['binding'] !== null) {
 		$preview['binding']['policy_revision'] = sdwan_steering_policy_revision($config, $policy);
+	} elseif ($review_expansion) {
+		$preview['expansion'] = sdwan_steering_expansion($config, sdwan_steering_bindings(),
+		    $native, $policy, $group, $allow_reconnect);
 	}
 	return $preview;
 }
@@ -301,6 +372,10 @@ function sdwan_steering_bind(string $policy, string $group, string $expected_rev
 
 function sdwan_steering_unbind(string $group, string $expected_revision): array {
 	return sdwan_steering_edit($group, null, $expected_revision);
+}
+
+function sdwan_steering_expand(string $policy, string $group, string $expected_revision, bool $allow_reconnect = false): array {
+	return sdwan_steering_edit($group, $policy, $expected_revision, true, $allow_reconnect);
 }
 
 /* Preserve a bound tracker until its enabled pass rule has a native route. */
@@ -329,7 +404,8 @@ function sdwan_steering_withdrawal_errors(array $binding, array $native): array 
 	return $errors;
 }
 
-function sdwan_steering_edit(string $group, ?string $policy, string $expected_revision): array {
+function sdwan_steering_edit(string $group, ?string $policy, string $expected_revision,
+    bool $expand = false, bool $allow_reconnect = false): array {
 	if ($policy !== null && !sdwan_steering_supported()) {
 		return ['Forwarding requires a supported native pfSense steering integration.'];
 	}
@@ -383,10 +459,22 @@ function sdwan_steering_edit(string $group, ?string $policy, string $expected_re
 					return ['Could not record withdrawal for PF verification.'];
 				}
 			}
-		} else {
-			if (($error = sdwan_steering_approval_error()) !== null) {
-				return [$error];
+		} elseif (($error = sdwan_steering_approval_error()) !== null) {
+			return [$error];
+		} elseif ($expand) {
+			$plan = sdwan_steering_expansion($config, $active, $native, $policy, $group, $allow_reconnect);
+			if ($plan['errors']) {
+				return $plan['errors'];
 			}
+			$updated = $rows;
+			foreach ($rows as $index => $saved) {
+				if (sdwan_steering_group($saved['group']) === $group) {
+					$updated[$index]['gateways'] = ['item' => $plan['binding']['gateways']];
+					$updated[$index]['rules_revision'] = $plan['binding']['rules_revision'];
+					$updated[$index]['policy_revision'] = sdwan_steering_policy_revision($plan['candidate'], $policy);
+				}
+			}
+		} else {
 			$preview = sdwan_steering_preflight($config, $policy, $group, $native);
 			if ($preview['errors']) {
 				return $preview['errors'];
@@ -409,8 +497,13 @@ function sdwan_steering_edit(string $group, ?string $policy, string $expected_re
 			$updated = [...$rows, $row];
 		}
 		$config_changed = sdwan_config_changed_since($config_before);
-		if ($config_changed || !is_array(config_set_path(SDWAN_BINDINGS_PATH, ['item' => $updated])) ||
-		    !is_array(write_config($policy === null ? 'Returned SD-WAN rules to native gateway selection' : 'Bound SD-WAN forwarding policy to native firewall rules'))) {
+		$reason = match (true) {
+			$policy === null => 'Returned SD-WAN rules to native gateway selection',
+			$expand => 'Added gateways to SD-WAN policy and approved the expanded forwarding binding',
+			default => 'Bound SD-WAN forwarding policy to native firewall rules',
+		};
+		if ($config_changed || ($expand && !is_array(config_set_path(SDWAN_CONFIG_PATH, sdwan_encode_config($plan['candidate'])))) ||
+		    !is_array(config_set_path(SDWAN_BINDINGS_PATH, ['item' => $updated])) || !is_array(write_config($reason))) {
 			if (!$config_changed) {
 				config_read_file(false, false);
 			}

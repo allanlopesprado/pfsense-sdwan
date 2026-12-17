@@ -21,3 +21,12 @@ This matrix covers the package's dependencies on pfSense CE 2.9.1 and 2.9.2. On 
 On a clone, compare **Status → Gateways**, **SD-WAN → Diagnostics**, the loaded PF rule, and a real transaction before the change, during failure, and after recovery. Record whether the original session survived and which path a new session used. [Recorded evidence](RESULTS.md) · [Lab procedure](LAB.md) · [Package compatibility](PACKAGE-COMPATIBILITY.md)
 
 If deleting a gateway group leaves a bound pass rule without a native gateway, Forwarding keeps the binding in place. Assign an existing native gateway of the correct family, or disable or delete the affected rule, before removing the binding. Diagnostics identifies members whose gateways were removed, whose interfaces are disabled, or whose monitoring was disabled.
+
+## Add gateways to a policy
+
+1. Under **System → Routing**, check the interface, gateway and distinct Monitor IP for each new path. Check outbound NAT and the return path. Under **SD-WAN → Members**, register each gateway and set its cost and any required service checks.
+2. For an unbound policy, reopen **Policies**, select the new members under **Candidate members** and save. For a bound policy, use the approval process below.
+3. Before changing a bound group, confirm that the matching [core adapter](../core/README.md) is installed and has booted. Plan a maintenance window with independent management access. **Changing the group invalidates its approval and can block new connections until PF confirms the updated choice.**
+4. Add the gateways to the dedicated native group, preserving its existing entries, tiers and rules. If the group already contains them, leave it intact. Open **SD-WAN → Forwarding** from the policy editor. Review the policy, group, rules, guards, new members, costs and session settings. Approval requires policy, firewall rule and gateway group editing privileges. Automatic reconnection also requires state management privileges.
+5. Confirm **Approve additional gateways**. The package appends the new members in group order, saves the policy and binding together and requests a filter reload. Existing member order, SLA and session options stay unchanged. Cost, latency or balancing still determines selection. The action does not flush states.
+6. Wait for a fresh observation. Check **Active filter** and verify a new connection and its egress. A recommendation alone does not prove that PF is forwarding traffic. If a check fails, review the indicated change before retrying. No gateway is approved automatically.

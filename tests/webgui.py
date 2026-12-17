@@ -1022,7 +1022,7 @@ def run(php, classes, screenshot_dir=None):
         active_page = request("forwarding", native=active, steering_abi=True)
         assert "Active filter" in active_page and "PBR" in active_page and 'value="unbind"' in active_page
         assert "No current observation" in active_page
-        assert "(not in policy)" not in active_page
+        assert "(not in policy)" not in active_page and 'value="expand"' not in active_page
         # Adding a third gateway to an already bound group must not approve a new path.
         expanded = {**active, "interfaces": {**active["interfaces"], "opt2": {"enable": "", "if": "em3"}},
                     "gateways/gateway_item": [*active["gateways/gateway_item"], {"name": "GW3", "interface": "opt2"}],
@@ -1030,6 +1030,7 @@ def run(php, classes, screenshot_dir=None):
         preview = request("forwarding", native=expanded, steering_abi=True)
         add_third = "/sdwan/members.php?add=1&gateway=GW3"
         assert add_third in Choices(preview).links and "No current target" in preview and 'value="bind"' not in preview
+        assert 'value="expand"' not in preview and "Register every new gateway" in preview
         three = {**config, "members": [*config["members"], {"name": "third", "gateway": "GW3", "cost": "3"}]}
         preview = request("forwarding", native=expanded, config=three, steering_abi=True)
         assert add_third not in Choices(preview).links and "third (not in policy)" in preview
@@ -1038,6 +1039,11 @@ def run(php, classes, screenshot_dir=None):
                          steering_abi=True, legacy_adapter=True)
         prerequisite = "Install the current SD-WAN adapter and reboot pfSense"
         assert prerequisite in legacy and (":third", False) in Choices(legacy).fields["members[]"]
+        review_url = "/sdwan/forwarding.php?policy=VOICE&group=PBR"
+        assert review_url in Choices(legacy).links
+        limited = request("policies", native=expanded, config=three, get={"edit": "VOICE"},
+                          steering_abi=True, privileges={"/firewall_rules.php": False})
+        assert review_url not in Choices(limited).links
         edit_three = {**posted, "members": [":1", ":01", ":third"], "__csrf_magic": Choices(legacy).tokens[0],
                       "revision": Choices(legacy).revisions[0]}
         blocked = request("policies", native=expanded, config=three, post=edit_three,
@@ -1046,6 +1052,36 @@ def run(php, classes, screenshot_dir=None):
         blocked = request("policies", native=expanded, config=three, post=edit_three, steering_abi=True)
         assert "Review the PBR binding" in blocked and json.loads(blocked.split("SAVED=")[1]) == [0, three]
         print("ok - a third group gateway is distinguished from a member missing from the bound policy")
+        assert 'value="expand"' in preview and "third (GW3), cost 3" in preview and "Block · rule 50322" in preview
+        form, = [fields for _, fields in Choices(preview).forms if "confirm_expand" in fields]
+        approval = {**form, "action": "expand"}
+        for options, message in [
+            ({"legacy_adapter": True}, prerequisite),
+            ({"boot_ready": False}, "Reboot pfSense with the installed SD-WAN adapter"),
+            ({"privileges": {"/sdwan/policies.php": False}}, "requires access to edit SD-WAN policies"),
+            ({"privileges": {"/firewall_rules_edit.php": False}}, "additional privileges"),
+            ({"privileges": {"/system_gateway_groups_edit.php": False}}, "additional privileges"),
+        ]:
+            restricted = request("forwarding", native=expanded, config=three, steering_abi=True, **options)
+            assert 'value="expand"' not in restricted
+            blocked = request("forwarding", native=expanded, config=three, post=approval, steering_abi=True, **options)
+            assert message in blocked and json.loads(blocked.split("SAVED=")[1]) == [0, three]
+        for field, message in [("confirm_expand", "Confirm the additional gateways"),
+                               ("revision", "Settings changed"), ("__csrf_magic", "CSRF check failed")]:
+            blocked = request("forwarding", native=expanded, config=three, steering_abi=True,
+                              post={k: v for k, v in approval.items() if k != field})
+            assert message in blocked and json.loads(blocked.split("SAVED=")[1]) == [0, three]
+        result = request("forwarding", native=expanded, config=three, post=approval,
+                         steering_abi=True, capture_bindings=True)
+        writes, saved = json.loads(result.split("SAVED=")[1])
+        assert writes == 1 and saved == {**three, "policies": [{**three["policies"][0], "members": ["1", "01", "third"]}]}
+        approved = json.loads(result.split("BINDINGS=")[1].split("\nSAVED=")[0])
+        assert approved["item"][0]["gateways"]["item"] == ["GW1", "GW2", "GW3"]
+        assert approved["item"][0]["trackers"] == data["item"][0]["trackers"]
+        updated = {**expanded, "gateways/sdwan_bindings": approved, "gateways/sdwan_bindings/item": approved["item"]}
+        after = request("forwarding", native=updated, config=saved, steering_abi=True)
+        assert "matches the native group" in after and 'value="expand"' not in after and "(not in policy)" not in after
+        print("ok - adding a gateway requires a current, privileged and explicitly confirmed approval for both records")
         if screenshot_dir:
             pages["forwarding"] = stock
             pages["forwarding-bindings"] = active_page

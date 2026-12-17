@@ -128,6 +128,129 @@ $bindings = sdwan_steering_bindings();
 $raw = $disk[SDWAN_BINDINGS_PATH]['item'][0];
 verify(sdwan_steering_decode($raw) === $bindings['G'] && $raw['gateways']['item'] === ['A', 'B'], 'binding persists outside the package in XML list form');
 verify(sdwan_steering_bind('p', 'G', sdwan_steering_revision()) !== [] && $writes === 1, 'a bound rule cannot be bound again');
+
+/* Expand a live binding independently of the counters and snapshot tests below. */
+(static function (array $config): void {
+	global $disk, $current, $writes, $pending, $fail, $adapter_boot_ready, $abi, $before_config_read;
+	$saved = [$disk, $current, $writes, $pending, $fail, $adapter_boot_ready, $abi];
+	$writes = $pending = 0;
+	$original = $disk;
+	$old_revision = sdwan_steering_revision();
+	$config['members'][] = ['name' => 'cell', 'gateway' => 'LTE', 'cost' => '3'];
+	$config['members'][] = ['name' => 'radio', 'gateway' => 'WISP', 'cost' => '9'];
+	$expanded = $original;
+	$expanded[SDWAN_CONFIG_PATH] = sdwan_encode_config($config);
+	$expanded['interfaces']['opt2'] = ['enable' => '', 'if' => 'igb3'];
+	$expanded['interfaces']['opt3'] = ['enable' => '', 'if' => 'igb4'];
+	$expanded['gateways/gateway_item'][] = ['name' => 'LTE', 'interface' => 'opt2', 'gateway' => '203.0.113.1'];
+	$expanded['gateways/gateway_item'][] = ['name' => 'WISP', 'interface' => 'opt3', 'gateway' => '203.0.113.129'];
+	$expanded['gateways/gateway_group'][0]['item'] = ['A|1|', 'WISP|4|', 'B|2|', 'LTE|3|'];
+	$reject = static function (array $fixture, string $label, ?string $revision = null): void {
+		global $current, $disk, $writes, $pending;
+		$fixture[SDWAN_BINDINGS_PATH . '/item'] = $fixture[SDWAN_BINDINGS_PATH]['item'] ?? [];
+		$current = $disk = $fixture;
+		$errors = sdwan_steering_expand('p', 'G', $revision ?? sdwan_steering_revision());
+		verify($errors !== [] && !$writes && !$pending && $disk === $fixture && $current === $disk, $label);
+	};
+	$reject($original, 'a group with no new gateway cannot be reapproved as an expansion');
+	$reject($expanded, 'a stale preview cannot approve new paths', $old_revision);
+	$abi = 0;
+	$reject($expanded, 'stock firmware cannot expand a binding');
+	$abi = 1;
+	$adapter_boot_ready = false;
+	$reject($expanded, 'expansion requires the installed adapter to have booted');
+	$adapter_boot_ready = true;
+	$changed = $expanded;
+	unset($changed[SDWAN_BINDINGS_PATH]);
+	$reject($changed, 'expansion cannot create an initial binding');
+	$changed = $expanded;
+	$changed[SDWAN_CONFIG_PATH] = $original[SDWAN_CONFIG_PATH];
+	$reject($changed, 'a gateway must be registered as a member before expansion');
+	$changed = $expanded;
+	$changed['gateways/gateway_group'][0]['item'] = ['A|1|', 'WISP|4|', 'LTE|3|'];
+	$reject($changed, 'more gateways cannot conceal removal of a previously approved path');
+	$changed = $expanded;
+	$changed['gateways/gateway_group'][0]['item'][] = 'LTE|5|';
+	$reject($changed, 'an expansion cannot duplicate a native gateway');
+	$changed = $expanded;
+	$changed['gateways/gateway_group'][0]['item'][2] = 'B|1|';
+	$reject($changed, 'adding paths cannot approve a tier change on an existing gateway');
+	$changed = $expanded;
+	$changed['filter/rule'][0]['source'] = $changed['filter/rule'][1]['source'] = ['address' => '10.23.0.0/16'];
+	$reject($changed, 'matching pass and guard trackers cannot conceal a broader source during expansion');
+	$changed = $expanded;
+	$changed['gateways/gateway_item'][0]['gateway'] = '192.0.2.2';
+	$reject($changed, 'expansion preserves the previously approved next hops');
+	$changed = $expanded;
+	$changed['interfaces']['opt3']['if'] = 'igb0';
+	$reject($changed, 'new paths still require independent transports');
+	$changed = $expanded;
+	$changed[SDWAN_BINDINGS_PATH]['item'][] = array_replace($original[SDWAN_BINDINGS_PATH]['item'][0],
+	    ['group' => ['other'], 'policy' => 'other']);
+	$reject($changed, 'expansion refuses trackers shared with another binding');
+	$changed[SDWAN_BINDINGS_PATH]['item'][1]['trackers'] = ['item' => ['401']];
+	$changed[SDWAN_BINDINGS_PATH]['item'][1]['policy'] = 'p';
+	$reject($changed, 'expansion cannot change another binding that shares the same policy');
+	$unrelated = array_replace($changed[SDWAN_BINDINGS_PATH]['item'][1], ['policy' => 'other']);
+	$changed = $expanded;
+	$changed[SDWAN_CONFIG_PATH]['members']['item'][0]['cost'] = '8';
+	$reject($changed, 'expansion cannot implicitly approve a stale policy revision');
+	$changed = $expanded;
+	$recovery = $config;
+	$recovery['policies'][0]['auto_reconnect'] = 'enabled';
+	$changed[SDWAN_CONFIG_PATH] = sdwan_encode_config($recovery);
+	$changed[SDWAN_BINDINGS_PATH]['item'][0]['policy_revision'] = sdwan_steering_policy_revision($recovery, 'p');
+	$reject($changed, 'expanding a policy with automatic reconnection requires state management access');
+	$changed = $expanded;
+	$probe = $config;
+	$probe['members'][0]['probe_primary'] = 'tcp://192.0.2.42:443';
+	$probe['policies'][0]['probe_requirements'] = [['member' => 'a', 'primary_check' => 'required']];
+	$changed[SDWAN_CONFIG_PATH] = sdwan_encode_config($probe);
+	$changed[SDWAN_BINDINGS_PATH]['item'][0]['policy_revision'] = sdwan_steering_policy_revision($probe, 'p');
+	$changed['staticroutes/route'] = [['network' => '192.0.2.42/32', 'gateway' => 'B']];
+	$reject($changed, 'expansion rechecks even an unchanged required probe on a previously approved gateway');
+	/* The native XML parser restores the group name as a singleton list. */
+	$expanded[SDWAN_BINDINGS_PATH]['item'][0]['group'] = ['G'];
+	$expanded[SDWAN_BINDINGS_PATH]['item'][] = $unrelated;
+	$fail = true;
+	$reject($expanded, 'a failed expansion write rolls back the policy and binding without reloading');
+	$fail = false;
+	$before = $disk;
+	$reads = 0;
+	$before_config_read = static function () use (&$reads, &$disk): void {
+		if (++$reads === 2) {
+			$disk['system/hostname'] = 'changed-while-reviewing';
+		}
+	};
+	$errors = sdwan_steering_expand('p', 'G', sdwan_steering_revision());
+	$before_config_read = null;
+	verify($errors !== [] && !$writes && !$pending && $current === $disk &&
+	    $disk === $before + ['system/hostname' => 'changed-while-reviewing'],
+	    'a concurrent native save survives the expansion check without a partial write');
+	$current = $disk = $before;
+
+	$expected = $config;
+	$expected['policies'][0]['members'] = ['a', 'b', 'radio', 'cell'];
+	verify(sdwan_save_config($expected, sdwan_config_revision($config), true) !== [] && !$writes && !$pending,
+	    'the ordinary policy editor cannot approve adding gateways to a binding');
+	$revision = sdwan_steering_revision();
+	verify(sdwan_steering_expand('p', 'G', $revision) === [] && $writes === 1 && $pending === 1 &&
+	    $disk === $current && sdwan_get_config() === $expected,
+	    'an explicit expansion appends members in native order, preserves costs and requests one reload after one write');
+	$binding = sdwan_steering_bindings()['G'];
+	$check = sdwan_steering_preflight($expected, 'p', 'G', sdwan_steering_native());
+	verify($binding['policy_revision'] === sdwan_steering_policy_revision($expected, 'p') &&
+	    $binding['gateways'] === ['A', 'B', 'WISP', 'LTE'] && $binding['trackers'] === ['301'] &&
+	    $disk[SDWAN_BINDINGS_PATH]['item'][1] === $unrelated &&
+	    sdwan_steering_preflight_matches($binding, $check) &&
+	    array_diff_key($disk, [SDWAN_CONFIG_PATH => true, SDWAN_BINDINGS_PATH => true]) ===
+	    array_diff_key($before, [SDWAN_CONFIG_PATH => true, SDWAN_BINDINGS_PATH => true]),
+	    'the new binding verifies both revisions without changing the native group, rules or unrelated bindings');
+	verify(sdwan_steering_expand('p', 'G', $revision) !== [] && $writes === 1 && $pending === 1,
+	    'replaying the expansion approval cannot duplicate members or trigger another reload');
+	[$disk, $current, $writes, $pending, $fail, $adapter_boot_ready, $abi] = $saved;
+})($config);
+
 $before_removing_probe = $disk;
 $legacy = $config;
 $legacy['members'][0]['probe_primary'] = 'tcp://192.0.2.42:443';
