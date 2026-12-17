@@ -21,10 +21,12 @@ function sdwan_steering_supported(): bool {
 
 function sdwan_steering_approval_error(): ?string {
 	if (!function_exists('filter_sdwan_boot_ready')) {
-		return 'Install the current SD-WAN adapter and reboot pfSense before approving forwarding changes.';
+		return 'The loaded SD-WAN adapter lacks boot verification. The package updater leaves the core files unchanged. ' .
+		    'Install the matching filter.inc and filter-sdwan.inc for this pfSense build, then reboot before approving forwarding changes.';
 	}
 	return filter_sdwan_boot_ready() ? null :
-	    'Reboot pfSense with the installed SD-WAN adapter before approving forwarding changes.';
+	    'Reboot pfSense with the installed SD-WAN adapter before approving forwarding changes. ' .
+	    'If this message persists after reboot, check the core file pair and the boot-time PF load.';
 }
 
 /* Native send_event() logs a rejected request but does not report it to its

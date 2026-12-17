@@ -73,6 +73,11 @@ if ($argv[2] === "--forwarding") {
         fwrite(STDERR, "Native SD-WAN forwarding is unavailable on this appliance.\n");
         exit(1);
     }
+    // Existing PF rules and permission to approve new paths are separate checks.
+    if (function_exists("sdwan_steering_approval_error")) {
+        $reason = sdwan_steering_approval_error();
+        printf("New forwarding approvals: %s\n", $reason === null ? "ready." : "unavailable. " . $reason);
+    }
     if (!function_exists("sdwan_steering_pf_status") ||
         (new ReflectionFunction("sdwan_steering_pf_status"))->getNumberOfParameters() < 5 ||
         !function_exists("sdwan_steering_preflight_matches")) {

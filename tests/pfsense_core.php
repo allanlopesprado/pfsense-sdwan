@@ -16,7 +16,7 @@ $temp = sys_get_temp_dir() . '/sdwan-core-' . bin2hex(random_bytes(10));
 mkdir($temp, 0700);
 mkdir($temp . '/Net');
 register_shutdown_function(static function () use ($temp): void {
-	foreach (['Net/IPv6.php', 'globals.inc', 'guiconfig.inc', 'config.inc', 'sdwan.widget.php', 'config.xml',
+	foreach (['Net/IPv6.php', 'globals.inc', 'guiconfig.inc', 'config.inc', 'service-utils.inc', 'sdwan.widget.php', 'config.xml',
 	    'menu/sdwan.xml', 'menus.inc', 'shortcuts.inc', 'webgui/status_logs.php', 'webgui/sdwan/members.php',
 	    'webgui/sdwan/status.php'] as $path) {
 		if (is_file($temp . '/' . $path)) {

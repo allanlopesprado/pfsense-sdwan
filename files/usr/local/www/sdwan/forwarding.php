@@ -18,6 +18,7 @@ $native_edit = sdwan_can_edit_forwarding();
 $can_expand = $native_edit && isAllowedPage('/sdwan/policies.php');
 $can_reconnect = $native_edit && isAllowedPage('/diag_dump_states.php');
 $supported = sdwan_steering_supported();
+$approval_error = $supported && $native_edit ? sdwan_steering_approval_error() : null;
 $is_post = $_SERVER['REQUEST_METHOD'] === 'POST';
 $form_source = $is_post ? $_POST : $_GET;
 $policy_name = sdwan_ui_choice_value(sdwan_ui_scalar($form_source, 'policy'));
@@ -167,6 +168,8 @@ if ($errors) {
 }
 if (!$supported) {
 	print_info_box(gettext('Preview mode. Binding requires the SD-WAN forwarding integration.'), 'info', false);
+} elseif ($approval_error !== null && !in_array($approval_error, $errors, true)) {
+	print_info_box(sdwan_ui_escape($approval_error), 'warning', false);
 }
 if (isset($receipt['withdrawal'])) {
 	$exhausted = $receipt['attempts'] >= SDWAN_RELOAD_MAX_ATTEMPTS &&
@@ -325,8 +328,7 @@ if (isset($expansion['added'])): ?>
 		<p><?=gettext('These members will follow the current members in policy order. Approval updates the policy and binding together and reloads the firewall rules. Verify the active filter before relying on the new paths.')?></p>
 		<p><?=$expansion['reconnect'] ? gettext('Automatic session reconnection is enabled for this policy.') :
 		    gettext('The package will keep the current session settings. Native state handling still applies during the reload.')?></p>
-		<?php $approval_error = sdwan_steering_approval_error();
-		if ($approval_error === null): ?>
+		<?php if ($approval_error === null): ?>
 		<form method="post" action="/sdwan/forwarding.php" class="action-buttons">
 			<input type="hidden" name="policy" value="<?=sdwan_ui_escape($policy_name)?>">
 			<input type="hidden" name="group" value="<?=sdwan_ui_escape($group_name)?>">
@@ -335,27 +337,21 @@ if (isset($expansion['added'])): ?>
 				<?=sdwan_ui_escape(sprintf(gettext('I approve the listed gateways for group %s.'), $group_name))?></label></div>
 			<button type="submit" class="btn btn-primary btn-sm" name="action" value="expand"><?=gettext('Approve additional gateways')?></button>
 		</form>
-		<?php elseif (!in_array($approval_error, $errors, true)):
-			print_info_box(sdwan_ui_escape($approval_error), 'warning', false);
-		endif; ?>
+		<?php endif; ?>
 	</div></div>
 </div>
 <?php
 endif;
-if ($supported && $native_edit && $binding === null && !$preview['errors'] && $preview['binding'] !== null):
-	$approval_error = sdwan_steering_approval_error();
-	if ($approval_error !== null):
-		print_info_box(sdwan_ui_escape($approval_error), 'warning', false);
-	else: ?>
-		<p class="help-block"><?=gettext('Experimental forwarding. Verify the active firewall rules after binding.')?></p>
-		<form method="post" action="/sdwan/forwarding.php" class="action-buttons">
-			<input type="hidden" name="policy" value="<?=sdwan_ui_escape($policy_name)?>">
-			<input type="hidden" name="group" value="<?=sdwan_ui_escape($group_name)?>">
-			<input type="hidden" name="revision" value="<?=sdwan_ui_escape($preview['revision'])?>">
-			<button type="submit" class="btn btn-primary btn-sm" name="action" value="bind"><i class="fa-solid fa-link icon-embed-btn" aria-hidden="true"></i> <?=gettext('Bind policy to this group')?></button>
-		</form>
-	<?php endif;
-endif;
+if ($supported && $native_edit && $approval_error === null && $binding === null &&
+    !$preview['errors'] && $preview['binding'] !== null): ?>
+	<p class="help-block"><?=gettext('Experimental forwarding. Verify the active firewall rules after binding.')?></p>
+	<form method="post" action="/sdwan/forwarding.php" class="action-buttons">
+		<input type="hidden" name="policy" value="<?=sdwan_ui_escape($policy_name)?>">
+		<input type="hidden" name="group" value="<?=sdwan_ui_escape($group_name)?>">
+		<input type="hidden" name="revision" value="<?=sdwan_ui_escape($preview['revision'])?>">
+		<button type="submit" class="btn btn-primary btn-sm" name="action" value="bind"><i class="fa-solid fa-link icon-embed-btn" aria-hidden="true"></i> <?=gettext('Bind policy to this group')?></button>
+	</form>
+<?php endif;
 endif;
 if ($bindings_by_group):
 	sdwan_ui_row_actions();

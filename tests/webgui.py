@@ -1037,7 +1037,10 @@ def run(php, classes, screenshot_dir=None):
         assert "No current target" in preview and 'value="bind"' not in preview
         legacy = request("policies", native=expanded, config=three, get={"edit": "VOICE"},
                          steering_abi=True, legacy_adapter=True)
-        prerequisite = "Install the current SD-WAN adapter and reboot pfSense"
+        prerequisite = "The loaded SD-WAN adapter lacks boot verification"
+        legacy_forwarding = request("forwarding", native=active, steering_abi=True, legacy_adapter=True)
+        assert legacy_forwarding.count(prerequisite) == 1 and "filter.inc and filter-sdwan.inc" in legacy_forwarding
+        assert "leaves the core files unchanged" in legacy_forwarding and 'value="unbind"' in legacy_forwarding
         assert prerequisite in legacy and (":third", False) in Choices(legacy).fields["members[]"]
         review_url = "/sdwan/forwarding.php?policy=VOICE&group=PBR"
         assert review_url in Choices(legacy).links

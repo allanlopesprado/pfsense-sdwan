@@ -91,15 +91,17 @@ $current = $disk;
 verify(sdwan_steering_bind('p', 'G', $preview['revision']) !== [] && !$writes && !$pending, 'stock CE cannot activate forwarding');
 $abi = 1;
 $preview = sdwan_steering_preview($config, 'p', 'G');
+$legacy_error = sdwan_steering_bind('p', 'G', $preview['revision']);
 verify(!$preview['errors'] && $preview['binding']['trackers'] === ['301'] &&
-    sdwan_steering_bind('p', 'G', $preview['revision']) ===
-    ['Install the current SD-WAN adapter and reboot pfSense before approving forwarding changes.'] && !$writes && !$pending,
+    str_contains($legacy_error[0] ?? '', 'lacks boot verification') &&
+    str_contains($legacy_error[0], 'filter.inc and filter-sdwan.inc') && !$writes && !$pending,
     'an adapter without boot verification retains read-only preview and refuses new approvals');
 if (!function_exists('filter_sdwan_boot_ready')) {
 	function filter_sdwan_boot_ready(): bool { return $GLOBALS['adapter_boot_ready']; }
 }
 $adapter_boot_ready = false;
-$boot_error = 'Reboot pfSense with the installed SD-WAN adapter before approving forwarding changes.';
+$boot_error = 'Reboot pfSense with the installed SD-WAN adapter before approving forwarding changes. ' .
+    'If this message persists after reboot, check the core file pair and the boot-time PF load.';
 verify(sdwan_steering_bind('p', 'G', $preview['revision']) === [$boot_error] && !$writes && !$pending &&
     !isset($disk[SDWAN_BINDINGS_PATH]), 'warm adapter install cannot save a new approval or request a reload');
 $adapter_boot_ready = true;

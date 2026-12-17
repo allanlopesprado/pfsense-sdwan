@@ -129,11 +129,17 @@ def main(php):
             (fixture / file.name).write_text(source, encoding="utf-8")
         (fixture / "config.inc").write_text(CONFIG, encoding="utf-8")
         (fixture / "filter.inc").write_text(
-            "<?php function filter_sdwan_binding_api(): int { return (int)getenv('SDWAN_FIXTURE_ABI'); }\n",
+            "<?php function filter_sdwan_binding_api(): int { return (int)getenv('SDWAN_FIXTURE_ABI'); }\n"
+            "if (getenv('SDWAN_FIXTURE_CASE') !== 'legacy-adapter') {\n"
+            "    function filter_sdwan_boot_ready(): bool { return getenv('SDWAN_FIXTURE_CASE') !== 'pending-boot'; }\n"
+            "}\n",
             encoding="utf-8",
         )
         run(php, fixture, code, "healthy", 1, True, 0, ": applied.")
         run(php, fixture, code, "healthy", 2, True, 0, ": applied.")
+        run(php, fixture, code, "ready", 2, True, 0, "New forwarding approvals: ready.")
+        run(php, fixture, code, "legacy-adapter", 2, True, 0, "lacks boot verification")
+        run(php, fixture, code, "pending-boot", 2, True, 0, "Reboot pfSense with the installed SD-WAN adapter")
         run(php, fixture, code, "blocked", 2, True, 0, ": blocked.")
         run(php, fixture, code, "missing_guard", 2, True, 1, ": pending.")
         run(php, fixture, code, "loaded_scope_changed", 2, True, 1, ": pending.")
