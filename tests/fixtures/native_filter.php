@@ -50,7 +50,7 @@ $use_floating_states_for_ipsec = false;
 $rule = config_get_path('filter/rule')[0];
 if ($operation === 'preview') {
 	require $work . '/sdwan_steering.inc';
-	echo json_encode(sdwan_steering_preview(sdwan_get_config(), 'calls', 'G'), JSON_THROW_ON_ERROR);
+	echo json_encode(sdwan_steering_preview(sdwan_get_config(), 'calls', 'G', true), JSON_THROW_ON_ERROR);
 	return;
 }
 filter_generate_gateways(); // Starts a single generation, populating the native route inventory.

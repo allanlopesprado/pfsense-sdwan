@@ -121,10 +121,12 @@ def run(php, core, output, replay, family, links, vti=False):
             # A restricted host may forbid AF_UNIX. Replace the transport only;
             # the production parser, worker, publisher and filter hook still run.
             daemon = work / "sdwand.php"
-            call = "@stream_socket_client('unix://' . $process['socket'], $errno, $error, 0.25)"
+            call = "@stream_socket_client('unix://' . $process['socket'], $errno, $error, $remaining / 1_000_000)"
+            # A regular file has no socket timeout. Retain both deadline checks.
+            timeout = " || !stream_set_timeout($socket, 0, $remaining)"
             code = daemon.read_text()
-            assert code.count(call) == 1
-            daemon.write_text(code.replace(call, "fopen($process['socket'], 'rb')"))
+            assert code.count(call) == code.count(timeout) == 1
+            daemon.write_text(code.replace(call, "fopen($process['socket'], 'rb')").replace(timeout, ""))
         config = test_config(work, family, links, vti)
         bound_rule = config["filter/rule"][0]
         scoped_flow = f'{family} proto tcp from {bound_rule["source"]["address"]} to {bound_rule["destination"]["address"]} port 7'
@@ -138,14 +140,31 @@ def run(php, core, output, replay, family, links, vti=False):
         def compile_rule(operation="render"):
             settings.write_text(json.dumps(config))
             return execute(str(ROOT / "tests/fixtures/native_filter.php"), str(work), str(core), operation)
+        def save_binding(row):
+            binding = deepcopy(row)
+            binding["group"] = [binding["group"]]  # pfSense config.xml always lists <group>.
+            for key in ("trackers", "gateways"):
+                binding[key] = {"item": binding[key]}
+            config["gateways/sdwan_bindings"] = {"item": [binding]}
+            config["gateways/sdwan_bindings/item"] = [binding]
+            return binding
         preview = json.loads(compile_rule("preview"))
         assert not preview["errors"], preview
-        binding = preview["binding"]
-        binding["group"] = [binding["group"]]  # pfSense config.xml always lists <group>.
-        for key in ("trackers", "gateways"):
-            binding[key] = {"item": binding[key]}
-        config["gateways/sdwan_bindings"] = {"item": [binding]}
-        config["gateways/sdwan_bindings/item"] = [binding]
+        if links == 3:
+            # Register the third member before adding its gateway to a bound pair.
+            group = config["gateways/gateway_group"][0]["item"]
+            policy = config["installedpackages/sdwan"]["policies"]["item"][0]["members"]["item"]
+            gateway, member = group.pop(), policy.pop()
+            save_binding(json.loads(compile_rule("preview"))["binding"])
+            group.append(gateway)
+            changed = json.loads(compile_rule("preview"))
+            assert changed["errors"] and not changed["binding"]
+            plan = changed["expansion"]
+            assert not plan["errors"] and [row["name"] for row in plan["added"]] == [member], plan
+            assert plan["candidate"]["policies"][0]["members"] == [*policy, member]
+            assert plan["binding"] == {k: v for k, v in preview["binding"].items() if k != "policy_revision"}
+            policy.append(member)
+        binding = save_binding(preview["binding"])
 
         sockets = {}
         if not replay:
@@ -236,12 +255,7 @@ def run(php, core, output, replay, family, links, vti=False):
             config["reload_gateways"]["GW_B"]["weight"] = "2"
             result = json.loads(compile_rule("preview"))
             assert not result["errors"], result
-            weighted = result["binding"]
-            weighted["group"] = [weighted["group"]]
-            for key in ("trackers", "gateways"):
-                weighted[key] = {"item": weighted[key]}
-            config["gateways/sdwan_bindings"] = {"item": [weighted]}
-            config["gateways/sdwan_bindings/item"] = [weighted]
+            save_binding(result["binding"])
             for losses, label, expected in (
                 ([0, 0], "weighted-pool", ["GW_A", "GW_B"]),
                 ([100, 0], "weighted-backup", ["GW_B"]),

@@ -7,14 +7,18 @@ from pathlib import Path
 import tarfile
 
 PACKAGE_HASHES = {
-    "2.9.1": "c3f3d904d78b050c256da9e4e7702f8a98ced66891fd092236c6db98e2b9073c",
-    "2.9.2": "3c45a06b6019aeea28ebe0855d61ad95adc8ec96b4b9fa2d4602d9a3bb9c49c4",
+    "2.9.1": {"c3f3d904d78b050c256da9e4e7702f8a98ced66891fd092236c6db98e2b9073c"},
+    "2.9.2": {
+        "3c45a06b6019aeea28ebe0855d61ad95adc8ec96b4b9fa2d4602d9a3bb9c49c4",
+        # December 2026 Netgate signed catalog. All three generator inputs match the audited 2.9.1 files.
+        "66a05268c24d9d53e4fd1f481613b7675d4cabd564001a2539204dac3347bcc6",
+    },
 }
 
 
 def stage(archive, output, ce_version):
     with archive.open("rb") as source:
-        if hashlib.file_digest(source, "sha256").hexdigest() != PACKAGE_HASHES[ce_version]:
+        if hashlib.file_digest(source, "sha256").hexdigest() not in PACKAGE_HASHES[ce_version]:
             raise SystemExit(f"Expected the audited pfSense-system-{ce_version} archive")
     output.mkdir()
     with tarfile.open(archive, mode="r:*") as package:
